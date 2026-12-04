@@ -212,6 +212,59 @@ const THEME_BASE_LAYOUTS = {
 }
 
 /**
+ * Page layouts (LayoutSlug, LayoutIndex, ...) need the same treatment as the
+ * base layouts above, for the same reason.
+ *
+ * They used to be created inside useLayoutByTheme, during render, from
+ * resolveThemeLayout's template-literal import. That loadable is never in the
+ * build's manifest, so next/dynamic cannot preload it:
+ *  - on the server, the first render of each layout in a fresh process (every
+ *    build worker, every cold lambda, every ISR regeneration that lands on one)
+ *    output the LayoutLoading placeholder instead of the article, and ISR
+ *    cached that HTML;
+ *  - in the browser, the first render was always the placeholder, so whenever
+ *    the server had sent the full article React threw #418/#423 and discarded
+ *    the server HTML (issue #155).
+ *
+ * Creating them here, at module scope with a literal import, registers them
+ * before preloadAll() on the server and before preloadReady() in the browser.
+ * The module is the same one the base layout already loads, so this adds no
+ * new server-side dependency. Layout names not listed fall back to the old
+ * runtime path in useLayoutByTheme.
+ */
+const PAGE_LAYOUT_NAMES = [
+  'Layout404',
+  'LayoutArchive',
+  'LayoutCategoryIndex',
+  'LayoutDashboard',
+  'LayoutIndex',
+  'LayoutPostList',
+  'LayoutSearch',
+  'LayoutSignIn',
+  'LayoutSignUp',
+  'LayoutSlug',
+  'LayoutTagIndex'
+]
+
+const nextPageLayout = layoutName =>
+  dynamic(
+    () =>
+      import('@/themes/next').then(
+        m =>
+          getThemeExport(m, layoutName) ||
+          getThemeExport(m, 'LayoutSlug') ||
+          EmptyPageLayout
+      ),
+    { ssr: true, loading: getLayoutLoading(layoutName) }
+  )
+
+const THEME_PAGE_LAYOUTS = {
+  next: Object.fromEntries(
+    PAGE_LAYOUT_NAMES.map(name => [name, nextPageLayout(name)])
+  )
+}
+
+/**
  * 获取当前主题（query 主题优先，且做合法性校验）
  */
 const getCurrentTheme = (router, fallbackTheme) => {
@@ -274,6 +327,12 @@ export const useLayoutByTheme = ({ layoutName, theme }) => {
   const router = useRouter()
   const themeQuery = getCurrentTheme(router, theme)
   const cacheKey = `${themeQuery}:${layoutName}`
+
+  const preloaded = THEME_PAGE_LAYOUTS[themeQuery]?.[layoutName]
+  if (preloaded) {
+    scheduleFixThemeDOM(themeQuery === BLOG.THEME ? 80 : 240)
+    return preloaded
+  }
 
   if (layoutByThemeCache.has(cacheKey)) {
     scheduleFixThemeDOM(themeQuery === BLOG.THEME ? 80 : 240)
